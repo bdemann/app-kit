@@ -85,7 +85,7 @@ describe(sendFeedback.name, () => {
         });
         assert.strictEquals(result.status, 200);
         const issue = JSON.parse(String(sent[0]?.init.body)) as {body: string; labels: string[]};
-        assert.deepEquals(issue.labels, ['app-feedback', 'bug']);
+        assert.deepEquals(issue.labels, ['app-feedback', 'bug', 'app:test-app']);
         assert.isTrue(issue.body.includes('- **From:** Pat\n- **Reply to:** pat@example.com'));
     });
 

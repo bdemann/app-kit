@@ -125,6 +125,9 @@ Options beyond the example above (all optional):
     typed, or "unknown". A `sender` you supply always wins over a typed name.
 -   `labels: {base: string[]; byKind: Partial<Record<FeedbackKind, string[]>>}`: replaces the default
     labels `['feedback', <kind>]` with `base` plus the entry for the request's kind.
+-   Every issue's title starts with the app name (`[Shopping List] [Problem] ...`) and it always gets
+    an `app:<name>` label (`appLabel`), so several apps can file into one shared private feedback
+    repo. GitHub only applies labels when the token may set them; the title still names the app.
 -   `maxBodyChars`: largest raw body `handleFeedbackRequest` reads (default `feedbackLimits.request`,
     70,000).
 
@@ -200,6 +203,13 @@ defaults keep 300 routine entries for 48 hours and 100 failure entries (`error`,
 are exported from `@bdemann/app-kit/data`.
 
 ## Changelog
+
+### 0.4.0
+
+-   Feedback issues name their app: the title prefix is `[<appName>]` instead of `[App feedback]`,
+    and an `app:<name>` label (new `appLabel` helper) is always added, after the default or
+    overridden labels. Lets several apps share one feedback repo. A blank `appName` keeps the old
+    prefix and adds no app label.
 
 ### 0.3.0
 
