@@ -211,11 +211,29 @@ const kindLabels: Readonly<Record<FeedbackKind, string>> = {
     other: 'Other',
 };
 
-/** Issue labels: `base` on every issue, plus the `byKind` entry for the request's kind. */
+/**
+ * Issue labels: `base` on every issue, plus the `byKind` entry for the request's kind. The
+ * `app:<name>` label is always added on top.
+ */
 export type FeedbackLabels = {
     base: string[];
     byKind: Partial<Record<FeedbackKind, string[]>>;
 };
+
+/**
+ * The label that says which app an issue came from, so several apps can share one feedback repo:
+ * `app:` plus the app name as a lowercase slug (`Shopping List` is `app:shopping-list`). Empty when
+ * the name has no letters or digits. GitHub caps labels at 50 characters.
+ */
+export function appLabel(appName: string): string {
+    const slug = appName
+        .toLowerCase()
+        .replaceAll(/[^a-z0-9]+/g, '-')
+        .replaceAll(/^-+|-+$/g, '')
+        .slice(0, 46)
+        .replace(/-+$/, '');
+    return slug ? `app:${slug}` : '';
+}
 
 /**
  * Builds the GitHub issue (title, body, labels) from a validated request. The diagnostics section,
@@ -236,7 +254,7 @@ export function buildFeedbackIssue({
     sender?: string | undefined;
     submittedAt: string;
     appName: string;
-    /** Default: `['feedback', <kind>]`. */
+    /** Default: `['feedback', <kind>]`. `app:<name>` is always added. */
     labels?: Readonly<FeedbackLabels> | undefined;
 }>): FeedbackIssue {
     const label = kindLabels[request.kind];
@@ -276,7 +294,7 @@ export function buildFeedbackIssue({
 
     const lineEnd = message.indexOf('\n');
     const firstLine = lineEnd < 0 ? message : message.slice(0, lineEnd);
-    const prefix = `[App feedback] [${label}] `;
+    const prefix = `[${appText || 'App feedback'}] [${label}] `;
     const title =
         prefix +
         clip({
@@ -311,9 +329,12 @@ export function buildFeedbackIssue({
         ]
             .filter(Boolean)
             .join('\n\n'),
-        labels: labels
-            ? [...labels.base, ...(labels.byKind[request.kind] ?? [])]
-            : ['feedback', request.kind],
+        labels: [
+            ...(labels
+                ? [...labels.base, ...(labels.byKind[request.kind] ?? [])]
+                : ['feedback', request.kind]),
+            ...(appLabel(appText) ? [appLabel(appText)] : []),
+        ],
     };
 }
 

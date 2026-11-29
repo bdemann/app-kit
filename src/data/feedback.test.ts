@@ -1,6 +1,7 @@
 import {assert} from '@augment-vir/assert';
 import {describe, it} from 'node:test';
 import {
+    appLabel,
     buildFeedbackIssue,
     buildGitHubIssueRequest,
     buildDiagnosticsSection,
@@ -66,15 +67,15 @@ describe(buildFeedbackIssue.name, () => {
                 version: '0.1.0',
                 commit: 'abc1234',
             },
-            'Marley',
+            'Alex',
         );
-        assert.strictEquals(issue.title, '[App feedback] [Problem] The list is slow');
-        assert.deepEquals(issue.labels, ['feedback', 'problem']);
+        assert.strictEquals(issue.title, '[Shopping List] [Problem] The list is slow');
+        assert.deepEquals(issue.labels, ['feedback', 'problem', 'app:shopping-list']);
         assert.deepEquals(issue.body.split('\n').slice(0, 9), [
             '> **Submitted from the Shopping List app**',
             '',
             '- **Kind:** Problem',
-            '- **From:** Marley',
+            '- **From:** Alex',
             '- **Version:** 0.1.0',
             '- **Commit:** abc1234',
             '- **Page:** `/list`',
@@ -93,7 +94,7 @@ describe(buildFeedbackIssue.name, () => {
             },
             '',
         );
-        assert.strictEquals(issue.title, '[App feedback] [Idea] body only');
+        assert.strictEquals(issue.title, '[Shopping List] [Idea] body only');
         assert.isTrue(issue.body.includes('- **From:** unknown'));
         assert.isTrue(issue.body.includes("- **Page:** `a'b`"));
         assert.isTrue(issue.body.includes('- **Version:** unknown'));
@@ -103,7 +104,7 @@ describe(buildFeedbackIssue.name, () => {
                 kind: 'other',
                 message: '<b></b>',
             }).title,
-            '[App feedback] [Other] Feedback',
+            '[Shopping List] [Other] Feedback',
         );
         assert.isTrue(
             issueFor({
@@ -394,8 +395,27 @@ describe(buildDiagnosticsSection.name, () => {
     });
 });
 
+describe(appLabel.name, () => {
+    it('slugs the app name, caps it for GitHub and is empty without letters or digits', () => {
+        assert.strictEquals(appLabel('Shopping List'), 'app:shopping-list');
+        assert.strictEquals(appLabel('  Thoth!  '), 'app:thoth');
+        assert.strictEquals(appLabel('A'.repeat(45) + ' B'), `app:${'a'.repeat(45)}`);
+        assert.strictEquals(appLabel('!!!'), '');
+    });
+
+    it('falls back to a generic title prefix and no app label for a blank app name', () => {
+        const issue = buildFeedbackIssue({
+            request: {kind: 'idea', message: 'hi'},
+            submittedAt: when,
+            appName: '',
+        });
+        assert.strictEquals(issue.title, '[App feedback] [Idea] hi');
+        assert.deepEquals(issue.labels, ['feedback', 'idea']);
+    });
+});
+
 describe('buildFeedbackIssue backward compatibility with 0.1.0', () => {
-    it('produces the exact 0.1.0 text and labels for a 0.1.0 request', () => {
+    it('produces the 0.1.0 body for a 0.1.0 request, with the app in the title and labels', () => {
         const issue = issueFor(
             {
                 kind: 'problem',
@@ -404,17 +424,17 @@ describe('buildFeedbackIssue backward compatibility with 0.1.0', () => {
                 version: '0.1.0',
                 commit: 'abc',
             },
-            'Marley',
+            'Alex',
         );
-        assert.strictEquals(issue.title, '[App feedback] [Problem] The list is slow');
-        assert.deepEquals(issue.labels, ['feedback', 'problem']);
+        assert.strictEquals(issue.title, '[Shopping List] [Problem] The list is slow');
+        assert.deepEquals(issue.labels, ['feedback', 'problem', 'app:shopping-list']);
         assert.strictEquals(
             issue.body,
             [
                 '> **Submitted from the Shopping List app**',
                 '',
                 '- **Kind:** Problem',
-                '- **From:** Marley',
+                '- **From:** Alex',
                 '- **Version:** 0.1.0',
                 '- **Commit:** abc',
                 '- **Page:** `/list`',
@@ -467,9 +487,9 @@ describe('buildFeedbackIssue optional features', () => {
                 appName: 'A',
                 labels,
             }).labels;
-        assert.deepEquals(make('idea'), ['app-feedback', 'idea']);
-        assert.deepEquals(make('problem'), ['app-feedback', 'bug']);
-        assert.deepEquals(make('other'), ['app-feedback']);
+        assert.deepEquals(make('idea'), ['app-feedback', 'idea', 'app:a']);
+        assert.deepEquals(make('problem'), ['app-feedback', 'bug', 'app:a']);
+        assert.deepEquals(make('other'), ['app-feedback', 'app:a']);
     });
 
     it('appends diagnostics after the clipped body and stays under the GitHub limit', () => {
