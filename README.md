@@ -96,9 +96,23 @@ any of them on `:root` or on a parent element:
 
 ## Server: feedback
 
-Create a fine-grained GitHub token with **Issues: read and write** on the app's repo only, store it
-as a server secret, and create a `feedback` label in the repo. Only call the handler for a
-signed-in person; it does no authentication of its own.
+Feedback is filed as GitHub issues. Only call the handler for a signed-in person, or for a public
+app set up the contact and honeypot fields; it does no authentication of its own. Create a
+`feedback` label in the repo (or pass your own `labels`).
+
+### Recommended: a GitHub App
+
+The handler mints a one-hour installation token for each feedback, limited to the feedback repo and
+`issues: write`. There is no long-lived token to rotate, and the App's private key does not expire.
+
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps → New GitHub App). Turn off the
+   webhook. Under repository permissions, give it **Issues: read and write** and nothing else.
+2. Install it on the feedback repo only ("Only select repositories").
+3. Note the App ID and generate a private key (a `.pem` file).
+4. On the host, set `FEEDBACK_APP_ID` and `FEEDBACK_APP_PRIVATE_KEY` (the whole PEM). For Cloudflare,
+   `wrangler secret put FEEDBACK_APP_PRIVATE_KEY < key.pem` keeps its newlines; a value with literal
+   `\n` sequences works too. PKCS#1 (`BEGIN RSA PRIVATE KEY`, what GitHub downloads) and PKCS#8
+   (`BEGIN PRIVATE KEY`) are both accepted. Then delete the local `.pem`.
 
 Cloudflare Worker (or anything with Fetch API `Request`/`Response`):
 
@@ -106,8 +120,9 @@ Cloudflare Worker (or anything with Fetch API `Request`/`Response`):
 import {handleFeedbackRequest} from '@bdemann/app-kit/server';
 
 return handleFeedbackRequest(request, {
-    token: env.GITHUB_FEEDBACK_TOKEN,
-    repo: 'bdemann/my-app',
+    token: undefined,
+    githubApp: {appId: env.FEEDBACK_APP_ID, privateKey: env.FEEDBACK_APP_PRIVATE_KEY},
+    repo: 'bdemann/app-feedback',
     appName: 'My App',
     sender: firstName,
     commit: env.COMMIT,
@@ -119,6 +134,26 @@ return handleFeedbackRequest(request, {
 Netlify Functions v2 use the same call, since they also receive a `Request` and return a `Response`.
 For any other framework, call `sendFeedback({body, ...})` and send back its `{status, body}`.
 
+Signing uses Web Crypto only, so it runs in Workers, Netlify Functions and Node 20+. Nothing is
+cached: each feedback makes three GitHub calls (find the installation, mint the token, file the
+issue).
+
+### Alternative: a fine-grained token
+
+Create a fine-grained GitHub token with **Issues: read and write** on the feedback repo only, store
+it as a server secret, and pass it as `token` instead of `githubApp`. It expires, so it has to be
+rotated. When both are set, `token` wins.
+
+```ts
+return handleFeedbackRequest(request, {
+    token: env.GITHUB_FEEDBACK_TOKEN,
+    repo: 'bdemann/app-feedback',
+    // ...the other options as above
+});
+```
+
+### Options
+
 Options beyond the example above (all optional):
 
 -   `sender`: leave it out for a public app. The issue's "From" line then shows the name the person
@@ -128,6 +163,7 @@ Options beyond the example above (all optional):
 -   Every issue's title starts with the app name (`[Shopping List] [Problem] ...`) and it always gets
     an `app:<name>` label (`appLabel`), so several apps can file into one shared private feedback
     repo. GitHub only applies labels when the token may set them; the title still names the app.
+-   `nowMs`: the clock for the GitHub App JWT (default: now). Only tests set it.
 -   `maxBodyChars`: largest raw body `handleFeedbackRequest` reads (default `feedbackLimits.request`,
     70,000).
 
@@ -145,8 +181,12 @@ import {handleFeedbackRequest} from '@bdemann/app-kit/server';
 
 export default (request: Request) =>
     handleFeedbackRequest(request, {
-        token: process.env['GITHUB_FEEDBACK_TOKEN'],
-        repo: 'bdemann/my-app',
+        token: undefined,
+        githubApp: {
+            appId: process.env['FEEDBACK_APP_ID'] ?? '',
+            privateKey: process.env['FEEDBACK_APP_PRIVATE_KEY'] ?? '',
+        },
+        repo: 'bdemann/app-feedback',
         appName: 'My App',
         labels: {base: ['app-feedback'], byKind: {idea: ['idea'], problem: ['bug']}},
         commit: process.env['COMMIT_REF'] ?? 'dev',
@@ -176,10 +216,12 @@ The status codes:
 -   200: the issue was filed (or the honeypot caught a bot).
 -   400: the message is invalid, or the body is too large.
 -   415: the content type is not JSON.
--   502: GitHub failed or rejected the request.
--   503: no token is set.
+-   502: GitHub failed or rejected the request, including finding the App's installation or minting
+    its token.
+-   503: neither a token nor a GitHub App is set, or the App's private key cannot be read.
 
-The token is only ever sent in a header. Failures are logged by status and error name only.
+Tokens and the App's JWT are only ever sent in headers; the private key, JWT and tokens are never
+logged. Failures are logged by step, status and error name only.
 
 ## Diagnostic log
 
@@ -203,6 +245,13 @@ defaults keep 300 routine entries for 48 hours and 100 failure entries (`error`,
 are exported from `@bdemann/app-kit/data`.
 
 ## Changelog
+
+### 0.5.0
+
+-   Feedback can authenticate as a GitHub App: the new `githubApp: {appId, privateKey}` option
+    mints a one-hour installation token per feedback (Web Crypto, no new dependencies). `token`
+    still works and wins when both are set. New exports: `GitHubAppCredentials`,
+    `createGitHubAppInstallationToken` and its pure helpers. New `nowMs` option for the JWT clock.
 
 ### 0.4.0
 

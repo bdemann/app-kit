@@ -8,6 +8,7 @@ import {
     feedbackNotConfiguredMessage,
     parseFeedbackRequest,
 } from '../data/feedback.js';
+import {createGitHubAppInstallationToken, type GitHubAppCredentials} from './github-app-token.js';
 
 /** Longer than this and the person is told to retry; their draft stays on their screen. */
 export const defaultGitHubTimeoutMs = 8000;
@@ -21,10 +22,18 @@ export type SendFeedbackOptions = Readonly<{
     /** The parsed JSON body the feedback page sent. Untrusted; validated here. */
     body: unknown;
     /**
-     * A fine-grained GitHub token with Issues read/write on `repo` only. Empty or undefined
-     * answers 503. Only ever put in a header, never logged.
+     * A fine-grained GitHub token with Issues read/write on `repo` only. Wins over `githubApp` when
+     * set. With neither, answers 503. Only ever put in a header, never logged.
      */
     token: string | undefined;
+    /**
+     * A GitHub App installed on `repo` with Issues read/write. Used when `token` is empty: each
+     * feedback mints a one-hour installation token limited to `repo`. Neither the key, the JWT nor
+     * the token is ever logged.
+     */
+    githubApp?: GitHubAppCredentials | undefined;
+    /** The clock for the GitHub App JWT, in milliseconds. Default: now. Tests pin it. */
+    nowMs?: number | undefined;
     /** `owner/name`. */
     repo: string;
     appName: string;
@@ -64,6 +73,24 @@ function failure(status: 400 | 502 | 503, error: string): SendFeedbackResult {
     };
 }
 
+/** A non-empty `token` wins; otherwise a GitHub App with both fields set; otherwise nothing. */
+function resolveAuth(
+    token: string | undefined,
+    githubApp: GitHubAppCredentials | undefined,
+): {token: string} | {app: GitHubAppCredentials} | undefined {
+    if (token) {
+        return {
+            token,
+        };
+    }
+    if (githubApp && String(githubApp.appId) !== '' && githubApp.privateKey) {
+        return {
+            app: githubApp,
+        };
+    }
+    return undefined;
+}
+
 /**
  * Validates a feedback submission and files it as a GitHub issue. Platform neutral: it runs in a
  * Cloudflare Worker, a Netlify Function, or Node, and never uses `new Function`. Authentication
@@ -74,6 +101,8 @@ function failure(status: 400 | 502 | 503, error: string): SendFeedbackResult {
 export async function sendFeedback({
     body,
     token,
+    githubApp,
+    nowMs,
     repo,
     appName,
     sender,
@@ -86,7 +115,8 @@ export async function sendFeedback({
     timeoutMs = defaultGitHubTimeoutMs,
     logError = console.error,
 }: SendFeedbackOptions): Promise<SendFeedbackResult> {
-    if (!token) {
+    const auth = resolveAuth(token, githubApp);
+    if (!auth) {
         return failure(503, feedbackNotConfiguredMessage);
     }
     const parsed = parseFeedbackRequest(body);
@@ -111,8 +141,29 @@ export async function sendFeedback({
         appName,
         labels,
     });
+    let issueToken: string;
+    if ('token' in auth) {
+        issueToken = auth.token;
+    } else {
+        const minted = await createGitHubAppInstallationToken({
+            app: auth.app,
+            repo,
+            fetchFunction,
+            userAgent,
+            apiUrl,
+            timeoutMs,
+            nowMs: nowMs ?? Date.now(),
+            logError,
+        });
+        if (!minted.ok) {
+            return minted.status === 503
+                ? failure(503, feedbackNotConfiguredMessage)
+                : failure(502, feedbackFailedMessage);
+        }
+        issueToken = minted.token;
+    }
     const github = buildGitHubIssueRequest({
-        token,
+        token: issueToken,
         repo,
         issue,
         userAgent,
