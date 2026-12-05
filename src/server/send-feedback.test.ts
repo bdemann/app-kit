@@ -1,4 +1,5 @@
 import {assert} from '@augment-vir/assert';
+import {generateKeyPairSync} from 'node:crypto';
 import {describe, it} from 'node:test';
 import {feedbackFailedMessage, feedbackNotConfiguredMessage} from '../data/feedback.js';
 import {handleFeedbackRequest, sendFeedback, type SendFeedbackOptions} from './send-feedback.js';
@@ -172,6 +173,162 @@ describe(sendFeedback.name, () => {
             console.error = original;
         }
         assert.strictEquals(logged.length, 1);
+    });
+});
+
+const appPrivateKey = generateKeyPairSync('rsa', {modulusLength: 2048})
+    .privateKey.export({type: 'pkcs1', format: 'pem'})
+    .toString();
+const mintedToken = 'ghs_MINTED_SECRET';
+
+function setupApp({
+    installationStatus = 200,
+    tokenStatus = 201,
+}: {installationStatus?: number; tokenStatus?: number} = {}) {
+    const {token: _unused, ...rest} = setup().options;
+    const sent: Sent[] = [];
+    const logs: unknown[][] = [];
+    const options: Omit<SendFeedbackOptions, 'body'> = {
+        ...rest,
+        token: undefined,
+        githubApp: {appId: '123', privateKey: appPrivateKey},
+        nowMs: 1_700_000_000_000,
+        fetchFunction: (async (url: string, init: RequestInit) => {
+            sent.push({url, init});
+            if (url.endsWith('/installation')) {
+                return Response.json({id: 42}, {status: installationStatus});
+            }
+            if (url.endsWith('/access_tokens')) {
+                return Response.json({token: mintedToken}, {status: tokenStatus});
+            }
+            return new Response(null, {status: 201});
+        }) as typeof fetch,
+        logError(...values: unknown[]) {
+            logs.push(values);
+        },
+    };
+    return {sent, logs, options};
+}
+
+describe('sendFeedback with a GitHub App', () => {
+    it('mints an installation token and files the issue with it', async () => {
+        const {sent, logs, options} = setupApp();
+        const result = await sendFeedback({...options, body: validBody});
+        assert.deepEquals(result, {status: 200, body: {ok: true}});
+        assert.isEmpty(logs);
+        assert.deepEquals(
+            sent.map(({url, init}) => [url, init.method]),
+            [
+                ['https://api.github.com/repos/owner/app/installation', 'GET'],
+                ['https://api.github.com/app/installations/42/access_tokens', 'POST'],
+                ['https://api.github.com/repos/owner/app/issues', 'POST'],
+            ],
+        );
+        const [lookup, mint, issue] = sent.map(
+            ({init}) => (init.headers as Record<string, string>).Authorization,
+        );
+        assert.isTrue(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(lookup ?? ''));
+        assert.strictEquals(mint, lookup);
+        assert.strictEquals(issue, `Bearer ${mintedToken}`);
+        assert.deepEquals(JSON.parse(String(sent[1]?.init.body)), {
+            repositories: ['app'],
+            permissions: {issues: 'write'},
+        });
+    });
+
+    it('uses the current time when no clock is given', async () => {
+        const {sent, options} = setupApp();
+        const {nowMs: _unused, ...withoutClock} = options;
+        const before = Math.floor(Date.now() / 1000);
+        await sendFeedback({...withoutClock, body: validBody});
+        const authorization = (sent[0]?.init.headers as Record<string, string>).Authorization;
+        const payload = JSON.parse(
+            Buffer.from(authorization?.split('.')[1] ?? '', 'base64url').toString('utf8'),
+        ) as {iat: number};
+        assert.isTrue(payload.iat >= before - 60 && payload.iat <= before);
+    });
+
+    it('prefers a token over the App', async () => {
+        const {sent, options} = setupApp();
+        const result = await sendFeedback({...options, token: secretToken, body: validBody});
+        assert.strictEquals(result.status, 200);
+        assert.strictEquals(sent.length, 1);
+        assert.strictEquals(
+            (sent[0]?.init.headers as Record<string, string>).Authorization,
+            `Bearer ${secretToken}`,
+        );
+    });
+
+    it('answers 503 for an App with an empty id or key, without calling GitHub', async () => {
+        const {sent, options} = setupApp();
+        for (const githubApp of [
+            {appId: '', privateKey: appPrivateKey},
+            {appId: 123, privateKey: ''},
+        ]) {
+            const result = await sendFeedback({...options, githubApp, body: validBody});
+            assert.deepEquals(result, {
+                status: 503,
+                body: {ok: false, error: feedbackNotConfiguredMessage},
+            });
+        }
+        assert.isEmpty(sent);
+    });
+
+    it('validates and checks the honeypot before minting', async () => {
+        const {sent, options} = setupApp();
+        const invalid = await sendFeedback({...options, body: {kind: 'nope'}});
+        assert.strictEquals(invalid.status, 400);
+        const bot = await sendFeedback({
+            ...options,
+            body: {...validBody, website: 'http://spam.example'},
+        });
+        assert.deepEquals(bot, {status: 200, body: {ok: true}});
+        assert.isEmpty(sent);
+    });
+
+    it('answers 503 for an unreadable key, logging only that', async () => {
+        const {sent, logs, options} = setupApp();
+        const result = await sendFeedback({
+            ...options,
+            githubApp: {appId: 123, privateKey: 'SECRET-GARBAGE'},
+            body: validBody,
+        });
+        assert.deepEquals(result, {
+            status: 503,
+            body: {ok: false, error: feedbackNotConfiguredMessage},
+        });
+        assert.isEmpty(sent);
+        assert.deepEquals(logs, [['GitHub App private key could not be read']]);
+    });
+
+    it('answers 502 when minting fails, without filing the issue', async () => {
+        for (const [failing, log] of [
+            [{installationStatus: 404}, ['GitHub App installation lookup failed with status', 404]],
+            [{tokenStatus: 403}, ['GitHub App token request failed with status', 403]],
+        ] as const) {
+            const {sent, logs, options} = setupApp(failing);
+            const result = await sendFeedback({...options, body: validBody});
+            assert.deepEquals(result, {
+                status: 502,
+                body: {ok: false, error: feedbackFailedMessage},
+            });
+            assert.isFalse(sent.some(({url}) => url.endsWith('/issues')));
+            assert.deepEquals(logs, [[...log]]);
+        }
+    });
+
+    it('works through handleFeedbackRequest', async () => {
+        const {sent, options} = setupApp();
+        const response = await handleFeedbackRequest(
+            new Request('https://app.example/api/feedback', {
+                method: 'POST',
+                headers: jsonHeaders,
+                body: JSON.stringify(validBody),
+            }),
+            options,
+        );
+        assert.strictEquals(response.status, 200);
+        assert.strictEquals(sent.length, 3);
     });
 });
 
